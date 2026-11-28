@@ -27,7 +27,7 @@
 | US-104 | Staleness detection & reporting | F3, F6 |
 | US-105 | Degraded mode when Ollama is down | F4 |
 
-**Epic exit:** `codebase-intel index` on the KanPad repo produces a queryable DB; deleting/modifying files re-indexes only those; killing mid-index recovers on next run.
+**Epic exit:** `codebase-intel index` on the KanPad repo produces a queryable DB with `file_class` populated; deleting/modifying files re-indexes only those; killing mid-index recovers on next run; markdown/task files yield useful outlines (US-103 AC5).
 
 ## E2 — Retrieval (v0.1)
 
@@ -41,7 +41,7 @@
 | US-204 | Compact, token-budgeted results | F6 |
 | US-205 | File outline without reading the file | F6 |
 
-**Epic exit:** 10-query dogfood spot check finds the intended file ≥ 9/10 times (S1).
+**Epic exit:** committed `tests/fixtures/dogfood-queries.jsonl` (query → expected paths) finds the intended file ≥ 9/10 times in CI (S1); manual spot check on the live KanPad index is supplementary, not the gate. `file_class` filter works across all seven values.
 
 ## E3 — MCP surface & lifecycle (v0.1)
 
@@ -53,7 +53,7 @@
 | US-302 | Low-priority background indexing, WAL reads, lock-file serialization | F3, F6 |
 | US-303 | Resource appetite within budget | F6 |
 
-**Epic exit:** opencode with one config entry spawns the server; first query on a cold index triggers the inline full index (US-301 AC3) and answers in the same call with `duration_ms` reported (KanPad-scale: minutes, embedding-bound; progress via MCP `notifications/progress`); `cargo test` on KanPad shows no measurable slowdown while reindex runs.
+**Epic exit:** opencode with one config entry spawns the server; the documented quickstart runs `index` before the first query; inline cold-start still works with progress notifications and `duration_ms`, and `CODEBASE_INTEL_NO_INLINE_INDEX=1` returns the fast opt-out error (US-301 AC3); handshake instructions tell agents to `reindex` when `stale: true`; `cargo test` on KanPad shows no measurable slowdown while reindex runs.
 
 ## E4 — Evaluation (v0.2)
 
@@ -66,7 +66,7 @@
 | US-403 | Metrics + baseline report | F9 |
 | US-404 | Tuning loop + before/after documentation | F10 |
 
-**Epic exit:** baseline report committed; one tuning iteration completed end-to-end; CI retrieval gate exists (fixtures permitting); S2/S3.
+**Epic exit:** baseline report committed with deterministic provenance header and CI freshness check; one tuning iteration completed end-to-end; all query buckets exercised with recorded counts; planted-defect negative test proves the Recall@10 gate fails; CI retrieval gate exists (fixtures permitting); S2/S3.
 
 ## E5 — Git intelligence (v0.3)
 

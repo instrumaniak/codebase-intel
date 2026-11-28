@@ -44,6 +44,14 @@ git clone <repo-url> && cd codebase-intel
 cargo build --release
 ```
 
+**Before the first MCP query, build the index explicitly:**
+`codebase-intel index`. Without an index, the first `code_search` performs a full
+inline index, which takes minutes on a KanPad-sized repo and may exceed an
+agent client's tool timeout. Set `CODEBASE_INTEL_NO_INLINE_INDEX=1` to get a
+fast, actionable "index not built — run `codebase-intel index`" error instead.
+After edits during a long agent session, call the MCP `reindex` tool (or the CLI
+`codebase-intel index`) when `stale: true` is reported.
+
 Register with opencode (`~/.config/opencode/opencode.json` or `.opencode/opencode.json`):
 
 ```jsonc
@@ -75,6 +83,7 @@ Prereqs: [Ollama](https://ollama.com/) with `nomic-embed-text` pulled (`ollama p
 - **No daemon.** The server is spawned by the MCP client per session; the index lives in `~/.local/share/codebase-intel/`. WAL mode means readers never block.
 - **No reranker in v1.** Evidence: cross-encoder reranking costs ~90 s/query on CPU and lost to plain dense retrieval with a good embedder. RRF + symbol boosts is the v1 bet (see [ADR 004](specs/decisions/004-rrf-hybrid-retrieval-no-reranker-v1.md)).
 - **The index is disposable.** Worst case, `codebase-intel index --full` rebuilds it in under a minute on a ~1k-file repo.
+- **One index per canonical repo path.** A git worktree has a different canonical root, so each worktree gets its own index; do not assume an index built in the main checkout applies to a worktree.
 
 ## License
 

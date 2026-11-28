@@ -63,6 +63,7 @@ Grouped by epic. IDs are stable; acceptance criteria are testable. "AC" = accept
 - AC2: Skips: files > 256 KB, binary files, lockfiles (`package-lock.json`, `yarn.lock`, `Cargo.lock`, `pnpm-lock.yaml`, `bun.lockb`), minified assets (avg line length > 2 KB), and the built-in secret-exclusion list — the canonical list lives in `architecture.md` §8 and is extended there first, never by ad-hoc filtering here
 - AC3: Creates zero files inside the repo (index lives in the platform data directory — see architecture.md §4.1 for per-OS paths)
 - AC4: Idempotent — running twice in a row re-indexes nothing when the tree is unchanged
+- AC5: Every indexed file gets a `file_class` facet derived from its path (`source`, `test`, `spec`, `config`, `doc`, `fixture`, `asset`); the derivation rules live in `architecture.md` §4.2 and are data, not ad-hoc code paths
 
 **US-102 — Incremental reindex**
 > As the developer, after I edit a few files, `codebase-intel index` re-embeds only those files.
@@ -79,6 +80,7 @@ Grouped by epic. IDs are stable; acceptance criteria are testable. "AC" = accept
 - AC2: Every byte of indexed text belongs to exactly one chunk — region filling ("gap spans") between symbols is indexed line-based so nothing is invisible to search
 - AC3: Chunk text includes: file path header, parent symbol breadcrumb, doc comment, body (truncated at embedder budget with explicit marker, never silently)
 - AC4: Non-supported languages fall back to line-window chunks with the same coverage guarantee
+- AC5: Markdown/spec/task files yield useful `get_file_outline` output — headings become symbols where the grammar supports them, otherwise heading-prefixed gap chunks with breadcrumbs. KanPad agents query `specs/tasks/*.md` and `specs/testing-strategies/*.md` as often as source, so an outline that returns nothing for those files is a defect
 
 **US-104 — Know when the index is stale**
 > As the agent, `index_status` tells me if results may be out of date before I trust them.
@@ -117,6 +119,7 @@ Grouped by epic. IDs are stable; acceptance criteria are testable. "AC" = accept
 - AC2: `kind` filters by chunk kind — the full set: `function`, `method`, `class`, `struct`, `impl`, `trait`, `enum`, `module`, `doc`, `gap`, `other` (CHECK-constrained in schema; architecture.md §4.2)
 - AC3: `lang` filters by language id
 - AC4: Filters are applied at the SQL layer pre-fusion (not post-hoc), so filtered searches return real top-N rankings within the filter
+- AC5: `file_class` filter (values from US-101 AC5) scopes results to source/test/spec/config/doc/fixture/asset. Richer `test_kind` and `task_id` facets are deferred to v0.2
 
 **US-204 — Compact, token-budgeted output**
 > As the agent, results fit my working context: no file bodies bigger than the snippet needs.
@@ -138,8 +141,8 @@ Grouped by epic. IDs are stable; acceptance criteria are testable. "AC" = accept
 > As the developer, I add one entry to my MCP config and opencode spawns the server on demand.
 
 - AC1: Server speaks MCP over stdio (rmcp); tools: `code_search`, `get_file_outline`, `index_status`, `reindex`
-- AC2: Server instructions are emitted at handshake directing agents to prefer `code_search` before `grep` for conceptual queries, and to follow up with `read` for exact code
-- AC3: First query on a cold server (no index) performs a full index inline and answers the query in the same call, with timing reported (`duration_ms`). Progress is streamed via MCP `notifications/progress` when the client supplies a `progressToken`. If the process is killed or the client disconnects mid-build, per-file transactions + manifest reconcile on the next run (NFR-13): no half-written state is ever visible. This inline cold-start path is an explicit exception to per-call latency budgets — see NFR-3 scope note
+- AC2: Server instructions are emitted at handshake directing agents to prefer `code_search` before `grep` for conceptual queries, to follow up with `read` for exact code, and to call `reindex` (or `index_status` first) when a result reports `stale: true` — stale results must never be trusted silently
+- AC3: First query on a cold server (no index) performs a full index inline and answers the query in the same call, with timing reported (`duration_ms`). Progress is streamed via MCP `notifications/progress` when the client supplies a `progressToken`. If the process is killed or the client disconnects mid-build, per-file transactions + manifest reconcile on the next run (NFR-13): no half-written state is ever visible. This inline cold-start path is an explicit exception to per-call latency budgets — see NFR-3 scope note. `CODEBASE_INTEL_NO_INLINE_INDEX=1` disables this fallback and returns a fast `isError` with "index not built — run `codebase-intel index`"; the documented quickstart runs `index` explicitly before the first MCP query so agent tool timeouts are never hit
 - AC4: `reindex` tool: `mode: "incremental" (default) | "full"`; returns stats (files processed, chunks written, duration)
 
 **US-302 — Concurrent with active development**

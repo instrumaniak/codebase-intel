@@ -4,6 +4,8 @@
 
 **Revision note (2026-11-19, pre-implementation spec review):** vector store pinned to plain-table + scalar `vec_distance_cosine` (the design architecture.md §4.2/§5 actually specifies) instead of "vec0-style"; the FTS-candidate-limited Rust fallback was removed; raw float32 BLOBs confirmed valid direct inputs to the distance functions.
 
+**Revision note (2026-11-29):** prefer the `sqlite-vec` Rust crate's in-process function registration over loading a separate extension binary at runtime; this removes a per-platform artifact. The decision and the identical in-Rust fallback are unchanged. A differential test now proves both paths return the same filtered row set and ranking.
+
 ## Date: 2026-11
 
 ## Context

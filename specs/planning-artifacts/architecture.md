@@ -107,7 +107,7 @@ where the data dir is resolved by `directories::BaseDirectories::data_dir()`:
 | macOS | `~/Library/Application Support/codebase-intel/indexes/…` |
 | Windows | `%APPDATA%\codebase-intel\indexes\…` |
 
-Override: `CODEBASE_INTEL_HOME` (unchanged). One DB per project root, keyed by canonicalized absolute path hash — the hash input is the platform-canonical path (e.g. `\\?`-prefixed on Windows), consistent per machine; indexes are per-machine artifacts by design.
+Override: `CODEBASE_INTEL_HOME` (unchanged). One DB per project root, keyed by canonicalized absolute path hash — the hash input is the platform-canonical path (e.g. `\\?`-prefixed on Windows), consistent per machine; indexes are per-machine artifacts by design. A git worktree has a different canonical root and therefore its **own index**; an index built in the main checkout does not apply to `KanPad-wt/*` worktrees, and agents must not assume cross-worktree freshness.
 **The index must live on a local disk**: WAL does not work reliably on network filesystems, and neither does mmap — the default location is local on every platform, and `CODEBASE_INTEL_HOME` pointed at a network drive is unsupported and documented as such.
 
 A sibling lock file `<db>.lock` (std `File::try_lock` — `flock LOCK_EX|LOCK_NB` on Unix, `LockFileEx … FAIL_IMMEDIATELY` on Windows — one code path) serializes concurrent reindex attempts (PRD US-302/AC4). Advisory, released on process exit (handle close); the lock file itself may persist — it is a sentinel, not state. On Windows the file is opened with read+write (not append-only) — `try_lock` fails on append-only handles.
@@ -133,8 +133,19 @@ CREATE TABLE files (
   content_hash  TEXT NOT NULL,           -- blake3 hex
   mtime_ms      INTEGER NOT NULL,
   size_bytes    INTEGER NOT NULL,
-  indexed_at    INTEGER NOT NULL
+  indexed_at    INTEGER NOT NULL,
+  file_class    TEXT NOT NULL CHECK (file_class IN ('source','test','spec','config','doc','fixture','asset'))
 );
+-- file_class is a cheap, path-derived retrieval facet (PRD US-101 AC5 / US-203 AC5):
+--   test    = *.test.* / *.spec.* , tests/** , e2e/** , *_test.rs , #[cfg(test)]-only files
+--   spec    = specs/** , *.md under docs/spec roots
+--   config  = package.json / Cargo.toml / *.yaml|yml|toml / Dockerfile / .github/**
+--   doc     = README*, docs/**/*.md
+--   fixture = tests/fixtures/** , mocks/**, synthetic repos
+--   asset   = images/fonts/etc. (usually skipped by the walker)
+--   source  = everything else
+-- Derivation is data in walker.rs (one function), never scattered ad-hoc checks.
+CREATE INDEX files_class_idx ON files(file_class);
 
 CREATE TABLE chunks (
   id         INTEGER PRIMARY KEY,
@@ -234,8 +245,9 @@ query (string, optional filters)
         WHERE chunks_fts MATCH <quoted-escaped query> AND <filters — pre-fusion>
         ORDER BY s LIMIT 32
   │
-  │     filters (path_prefix / kind / lang) live INSIDE both candidate queries, so a
-  │     filtered search returns real top-N rankings within the filter (US-203 AC4)
+  │     filters (path_prefix / kind / lang / file_class) live INSIDE both candidate
+  │     queries, so a filtered search returns real top-N rankings within the filter
+  │     (US-203 AC4/AC5)
   │
   ├─ fusion: RRF k=60 over the two ranked lists (filters already applied)
   │     score(d) = Σ_lists 1 / (k + rank_l(d))   · sources weighted 1.0 (equal) in v1
@@ -273,10 +285,11 @@ stdio, NDJSON JSON-RPC, `rmcp` crate. Server name `codebase-intel`, instructions
 ```jsonc
 // code_search
 { "query": string, "limit"?: int (1..25, default 10),
-  "path_prefix"?: string, "kind"?: string, "lang"?: string }
+  "path_prefix"?: string, "kind"?: string, "lang"?: string,
+  "file_class"?: "source"|"test"|"spec"|"config"|"doc"|"fixture"|"asset" }
 → { "results": [ { "path": "src/auth/refresh.rs", "start_line": 42, "end_line": 71,
                    "symbol": "refresh_token", "kind": "function",
-                   "score": 0.0321, "snippet": "..." } ],
+                   "file_class": "source", "score": 0.0321, "snippet": "..." } ],
     "degraded": false, "index_age_secs": 3612, "stale": false }
 
 // get_file_outline
@@ -305,6 +318,8 @@ Error model: tool-level `isError` with short actionable message; never raw SQL/p
 ### 6.3 Cold-start inline index (US-301 AC3)
 
 First `code_search` (or `get_file_outline`) on a server with no index performs a full index **inline** and answers in the same call. This is deliberate zero-config behavior (P1/P2) and is an explicit exception to per-call latency budgets — NFR-3's "index exists" scope note says so. When the client supplies an MCP `progressToken`, the server emits `notifications/progress` with `files_done`/`files_total` during the build; the final result reports `duration_ms`. If the process is killed or the client disconnects mid-build, per-file transactions plus the manifest reconcile on the next run (NFR-13): no half-written file state is ever visible, and nothing outside the index files is touched. Integrators who cannot tolerate a long first call should run `codebase-intel index` (or `reindex`) before their first search — that path is identical modulo the caller waiting.
+
+Set `CODEBASE_INTEL_NO_INLINE_INDEX=1` to disable the fallback: the call returns a fast tool-level `isError` with "index not built — run `codebase-intel index`" instead of starting a multi-minute build. This is the recommended configuration for agent clients with short tool timeouts. The documented quickstart runs `index` explicitly before the first MCP query. During a long agent session, if `code_search` reports `stale: true`, the handshake instructions require the agent to call `reindex` (or `index_status` first) rather than trusting stale results.
 
 ### 6.4 stdout and logging discipline
 
@@ -341,11 +356,18 @@ In `serve` mode **stdout is the MCP protocol stream**: every line on stdout must
 | Layer | What | Tooling |
 |---|---|---|
 | Unit | RRF fusion math, multiplicative-boost ranking, gap-span coverage invariant (byte-span tiling, no overlap), trigram escaping, canonicalization/symlink logic, config parsing | built-in `cargo test` |
-| Property-ish | Random file corpus → chunk → chunks tile each file exactly: sorted by `start_byte`, contiguous, non-overlapping, total; byte-span comparison, headers stripped; 10k random trees | hand-rolled with seeded RNG |
-| Integration | index fixture repo (mocked Ollama via `wiremock`) → search → assert expected files in top-5; degraded mode; reindex x2 idempotence; kill-mid-index → status → full rebuild; cold-start inline index (no index → `code_search` builds inline, reports `duration_ms`) | tempdir + wiremock |
-| Retrieval quality | golden queries vs fixture repo; Recall@k/MRR floors; **fails CI on > 2% Recall@10 regression vs committed baseline** (after v0.2 defines fixtures) | `retrieval_quality.rs` |
+| Property-based | Random file corpus → chunk → chunks tile each file exactly: sorted by `start_byte`, contiguous, non-overlapping, total; byte-span comparison, headers stripped; 10k random trees. Use `proptest` with shrinking and a committed regression corpus; keep the 10k case count as the CI bound | `proptest` (dev-dependency) |
+| Stateful model | Incremental index: reference `HashMap<path, chunks>` driven by generated create/modify/delete/rename + reindex commands; DB rows, FTS triggers and `files` manifest equal the model after **every** step | `proptest` + tempdir index |
+| Metamorphic | Reindex twice == once; delete + re-add gives equivalent results modulo ids/timestamps; adding an unrelated file never demotes existing hits; identifier-exact boost never lowers an exact-symbol match; filters are monotone with respect to result sets | Playwright-style relations in `retrieval_quality.rs` |
+| Differential | sqlite-vec scalar `vec_distance_cosine` vs the in-Rust cosine fallback must return the **same filtered row set and ranking** for generated vectors (ADR 002 promise) | generated vectors, both code paths |
+| Fault injection | Deterministic fail-first Ollama schedules (500 / latency / malformed embedding / never-settle), circuit breaker, degraded mode recovery; deterministic mid-reindex crash point; corrupted DB → `index_status` reports `corrupt` → full rebuild | `wiremock` + fail-point injection |
+| Integration | index fixture repo (mocked Ollama) → search → expected files in top-5; degraded mode; no-change idempotence; kill-mid-index → status → full rebuild; cold-start inline index and its opt-out error | tempdir + wiremock |
+| Retrieval quality | golden queries vs fixture repo; Recall@k/MRR floors; **fails CI on > 2% Recall@10 regression vs committed baseline**; committed dogfood query set (`tests/fixtures/dogfood-queries.jsonl`) with expected paths | `retrieval_quality.rs` |
+| Mutation (diff-scoped) | Mutants on changed lines in `retrieve/rrf.rs`, `retrieve/boost.rs`, `chunker/gaps.rs` must be killed; equivalent mutants exempted with a reason | `cargo-mutants --in-diff` |
 | CLI contract | `index`, `status` output shapes parse as JSON; exit codes; `serve` emits only JSON-RPC frames on stdout | assert_cmd style + MCP stdio purity test |
 | Perf smoke | index build < 60 s; no-change incremental < 1 s; query < 150 ms on fixture | feature-gated `bench` tests, run manually/weekly |
+
+Every generated-test layer above requires: a logged seed, a coverage gate for reachable states (e.g. all five query-type buckets in eval), and at least one **harness self-test** that plants a known defect and proves the assertion fails before the fix is restored. See `specs/testing-strategies/`.
 
 Platform-specific test policy: the symlink-escape walker test is `#[cfg(unix)]`-only (Windows symlink creation needs elevated privilege); file-lock tests run on all three OSes in CI; priority demotion is best-effort and asserted only "no stronger than normal" (never fatal on refusal). RSS checks use `sysinfo`.
 
@@ -354,7 +376,7 @@ Coverage floor: **80% lines** (`cargo llvm-cov`), enforced at release; unit+inte
 ## 10. Build, release, compatibility
 
 - Rust edition 2024; **MSRV = current stable − 2** (≥ 1.89 — required by stable file locking, `std::fs::File::try_lock`); toolchain pinned by `rust-toolchain.toml`
-- Deps (first cut): `rmcp`, `rusqlite` (bundled), `sqlite-vec` (bundled, runtime `load_extension`), `tree-sitter` + grammars (rust, typescript, javascript, markdown, sql, yaml, toml, json), `ignore`, `blake3`, `reqwest` (rustls), `tokio`, `clap`, `gix`, `serde`/`serde_json`, `tracing`/`tracing-subscriber`, `thiserror`, `anyhow` (main only), `directories` (platform data dirs), `libc`/`windows-sys` (per-platform priority calls only, confined to `util.rs`); `sysinfo` as a dev-dependency (RSS test)
+- Deps (first cut): `rmcp`, `rusqlite` (bundled), `sqlite-vec` (prefer the Rust crate's in-process function registration over shipping/loading a separate extension binary on each platform; keep the identical Rust cosine fallback), `tree-sitter` + grammars (rust, typescript, javascript, markdown, sql, yaml, toml, json), `ignore`, `blake3`, `reqwest` (rustls), `tokio`, `clap`, `gix`, `serde`/`serde_json`, `tracing`/`tracing-subscriber`, `thiserror`, `anyhow` (main only), `directories` (platform data dirs), `libc`/`windows-sys` (per-platform priority calls only, confined to `util.rs`); `sysinfo` as a dev-dependency (RSS test)
 - Release: `cargo build --release` with `strip = true`, `lto = "thin"`, single codegen unit; `cargo-dist` for cross-builds (x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, macOS arm64/x86_64, x86_64-pc-windows-msvc); crates.io publish as `codebase-intel`; npm wrapper (Q2) may follow
 - DB schema migrations: none until v0.2+ if unavoidable; until then, `schema_version` bump ⇒ drop-and-rebuild (documented, rebuild is ≤ 1 min)
 - Store hygiene: per-connection pragmas + `PRAGMA optimize` at end of index runs; `PRAGMA integrity_check` belongs to `index_status`'s corrupt-detection path — details in §4.2

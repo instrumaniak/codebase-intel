@@ -12,6 +12,7 @@
 4. [`planning-artifacts/epics.md`](planning-artifacts/epics.md) — release phases and epic breakdown (input to the later `taskpad` task breakdown).
 5. [`decisions/`](decisions/) — ADRs behind the non-obvious choices (`STATUS / Date / Context / Decision / Consequences / Revisit trigger`).
 6. [`project-context.md`](project-context.md) — cross-cutting implementation rules for AI agents.
+7. [`testing-strategies/`](testing-strategies/) — generated-input / invariant-driven test strategies, invariants and playbooks (catalog and value, not product truth).
 
 ## Document map
 
@@ -23,6 +24,7 @@
 | `planning-artifacts/epics.md` | Phasing: what ships in v0.1 / v0.2 / … | sequencing truth |
 | `decisions/NNN-*.md` | Why this, why not that | decision history |
 | `project-context.md` | Conventions & guardrails for agents implementing here | editing rules |
+| `testing-strategies/` | Which generated/invariant tests to write, and how | testing playbooks |
 
 ## Doc conventions
 

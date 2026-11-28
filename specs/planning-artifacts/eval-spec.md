@@ -96,7 +96,7 @@ Reported **overall** and **per query-type bucket**. Baselines that must be captu
 3. `fts-only` — keyword retrieval, no vectors
 4. `hybrid-rrf` — current default (k=60, no boosts beyond symbol-boost)
 
-Determinism: same index + same eval set ⇒ identical numbers (tie-breaking by chunk id; eval never reads the clock).
+Determinism: same index + same eval set ⇒ identical numbers (tie-breaking by chunk id; eval never reads the clock). Every report must be a **generated artifact**: record the seed, fixture git HEAD, index content hash, eval-set hash and embedder model in its header, and commit only the generated Markdown. CI recomputes the report and fails on a stale or hand-edited file (the same discipline as `index_status --verify`).
 
 ## 5. Query-type taxonomy
 
@@ -112,13 +112,15 @@ Heuristic classification of `task_text` (documented rules, applied at report tim
 
 The report (per eval run) prints: bucket sizes, and Recall@10 per bucket — tuning effort is then directed at the worst bucket, explicitly, in the commit message.
 
+**Coverage gate:** every bucket must be exercised by at least one query with a recorded count; a run where a bucket never appears fails rather than silently reporting an overall number. When a fixture legitimately cannot represent a bucket, the report records a skip count and the gate is scoped to the reachable buckets. Each metric gate needs a harness self-test: plant a defect (e.g. break the RRF tie-break or mislabel a positive), prove the metric/gate fails, restore, and record green.
+
 ## 6. The tuning loop (US-404)
 
 1. Capture baseline (dense/fts/hybrid) → `docs/eval/baseline-<date>.md`
 2. Change **one** thing: chunk granularity, gap-window size, RRF k, boost weights, FTS tokenizer (trigram vs unicode61), symbol-boost magnitude, identifier short-circuit threshold, graph-style expansion (v0.3+)
 3. Re-run eval on the same holdout; keep the change iff Recall@10 or MRR improves on holdout, or a bucket improves without hurting another by > 2%
 4. Record: metric deltas, change description, date — appended to `docs/eval/tuning-log.md`
-5. CI gate (once fixtures exist): retrieval-quality test asserts Recall@10 does not regress more than 2% vs the committed baseline **on the public fixture set**; PRs that regress it fail. The gate is baseline-relative — fixture Recall@10 is a regression detector, not an absolute product promise; an absolute floor is set only after 2 tuning iterations (OQ5)
+5. CI gate (once fixtures exist): retrieval-quality test asserts Recall@10 does not regress more than 2% vs the committed baseline **on the public fixture set**; PRs that regress it fail. The gate is baseline-relative — fixture Recall@10 is a regression detector, not an absolute product promise; an absolute floor is set only after 2 tuning iterations (OQ5). Keep the committed seed list and pass the same seeds to every run; one planted-defect case per gate must fail before the fix is restored.
 
 Known levers ranked by expected value: (1) symbol-exact boost magnitude, (2) RRF k and list sizes, (3) chunk granularity for MD/config vs code, (4) identifier short-circuit threshold.
 
@@ -138,7 +140,8 @@ Known levers ranked by expected value: (1) symbol-exact boost magnitude, (2) RRF
 | Eval harness (`eval`) | `src/eval/` | US-403 AC1–AC3 green; baseline report committed |
 | Fixtures | `tests/fixtures/eval/*.jsonl` (public-repo derived) | reviewed for privacy; CI green |
 | Tuning log + final weights | `docs/eval/` | US-404 AC1–AC3 green |
-| CI retrieval gate | `.github/workflows` | blocks Recall@10 regression |
+| Generated reports | `docs/eval/baseline-<date>.md` | deterministic header (seed, fixture HEAD, index hash, eval-set hash, model); CI regeneration produces byte-identical output; stale or hand-edited reports fail |
+| CI retrieval gate | `.github/workflows` | blocks Recall@10 regression; planted-defect case proves the gate fails |
 
 ## 9. Open questions
 
